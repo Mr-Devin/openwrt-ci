@@ -6,6 +6,11 @@
 #   4. 新增构建来源标记文件，便于以后追溯是谁/哪个仓库编的
 name: AX6-STOCK
 
+# fork 仓库的 GITHUB_TOKEN 默认只读，不声明权限会在发布 Release 时报
+# "Error 403: Resource not accessible by integration"
+permissions:
+  contents: write
+
 on:
   workflow_dispatch:
   # 不要开定时：每天自动编会烧额度，且产物只是滚动覆盖
@@ -16,7 +21,8 @@ env:
   REPO_URL: https://github.com/LiBwrt/openwrt-6.x.git
   REPO_BRANCH: 25.12-nss
   CONFIG_FILE: configs/ax6-stock.config
-  UPLOAD_BIN_DIR: false
+  # true：除 Release 外再多存一份 artifact（Release 失败时仍可下载）
+  UPLOAD_BIN_DIR: true
   CACHE_TOOLCHAIN: true
   FIRMWARE_RELEASE: true
   FIRMWARE_TAG: AX6-STOCK
