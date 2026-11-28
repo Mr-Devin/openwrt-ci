@@ -67,6 +67,16 @@ jobs:
         echo "VERSION_INFO=$VERSION_INFO" >> $GITHUB_ENV
         echo "SOURCE_COMMIT=$(git rev-parse --short HEAD)" >> $GITHUB_ENV
 
+    - name: Trim Defaults(精简目标默认包)
+      run: |
+        cd $OPENWRT_PATH
+        # 目标级 DEFAULT_PACKAGES 会被 profile 强制选中，.config 里的 "is not set" 压不住。
+        # AX6 无 USB 口、不用 f2fs，直接从默认列表移除（NSS 相关一项不动）。
+        sed -E -i 's/\b(automount|f2fs-tools|kmod-fs-f2fs|kmod-usb3|kmod-usb-dwc3|kmod-usb-dwc3-qcom)\s+//g' \
+          target/linux/qualcommax/Makefile
+        echo "=== 精简后的 DEFAULT_PACKAGES ==="
+        grep -A4 'DEFAULT_PACKAGES +=' target/linux/qualcommax/Makefile
+
     - name: Generate Variables(生成变量)
       run: |
         cp $CONFIG_FILE $OPENWRT_PATH/.config
@@ -132,6 +142,12 @@ jobs:
         make defconfig > /dev/null 2>&1
         fail=0
         chk() { if ! grep -q "$1" .config; then echo "::error::缺少 $1"; fail=1; fi; }
+        # 反向校验必须精确到「包名=(y|m)」，否则会误伤子选项（passwall 的 _INCLUDE_* 就是例子：
+        # 它们的 Kconfig 没有 depends on 父包，default y if aarch64 会被直接选中）
+        bad() {
+          hits=$(grep -E "$1" .config || true)
+          if [ -n "$hits" ]; then echo "::error::不应出现: $2"; echo "$hits"; fail=1; fi
+        }
         chk '^CONFIG_TARGET_DEVICE_qualcommax_ipq807x_DEVICE_redmi_ax6-stock=y'
         chk '^CONFIG_PACKAGE_luci-app-openclash=y'
         chk '^CONFIG_PACKAGE_ruby=y'
@@ -143,20 +159,16 @@ jobs:
         chk '^CONFIG_PACKAGE_zerotier=y'
         chk '^CONFIG_PACKAGE_luci-app-zerotier=y'
         chk '^CONFIG_PACKAGE_kmod-tcp-bbr=y'
-        if grep -q '^CONFIG_PACKAGE_luci-app-passwall' .config; then echo "::error::不应出现 passwall"; fail=1; fi
-        if grep -q '^CONFIG_PACKAGE_mosdns' .config; then echo "::error::不应出现 mosdns"; fail=1; fi
-        if grep -q '^CONFIG_PACKAGE_luci-app-ddns-go' .config; then echo "::error::不应出现 ddns-go"; fail=1; fi
-        if grep -q '^CONFIG_PACKAGE_luci-app-ttyd' .config; then echo "::error::不应出现 ttyd"; fail=1; fi
-        if grep -q '^CONFIG_PACKAGE_luci-app-mwan3' .config; then echo "::error::不应出现 mwan3"; fail=1; fi
-        # AX6 无 USB 接口、无 5G 模块：USB/MHI/存储类包不应出现（上游 mk 也用 -kmod-usb3 排除）
-        if grep -qE '^CONFIG_PACKAGE_(kmod-usb|kmod-mhi|kmod-qrtr|kmod-scsi-core|kmod-fs-f2fs|kmod-fs-ntfs3|f2fs-tools|block-mount)=' .config; then
-          echo "::error::无 USB 机型不应包含 USB/MHI/存储相关包"; fail=1
-          grep -E '^CONFIG_PACKAGE_(kmod-usb|kmod-mhi|kmod-qrtr|kmod-scsi-core|kmod-fs-f2fs|kmod-fs-ntfs3|f2fs-tools|block-mount)=' .config
-        fi
-        # 用户明确要求：不装任何 docker 相关（docker / dockerman / lxc）
-        if grep -qE '^CONFIG_PACKAGE_(docker|dockerman|luci-app-dockerman|luci-app-docker|lxc)=' .config; then echo "::error::不应出现 docker/lxc"; fail=1; fi
+        bad '^CONFIG_PACKAGE_luci-app-passwall=(y|m)$' 'passwall'
+        bad '^CONFIG_PACKAGE_(mosdns|luci-app-mosdns)=(y|m)$' 'mosdns'
+        bad '^CONFIG_PACKAGE_(ddns-go|luci-app-ddns-go)=(y|m)$' 'ddns-go'
+        bad '^CONFIG_PACKAGE_(ttyd|luci-app-ttyd)=(y|m)$' 'ttyd'
+        bad '^CONFIG_PACKAGE_(mwan3|luci-app-mwan3)=(y|m)$' 'mwan3'
+        bad '^CONFIG_PACKAGE_(docker|dockerman|luci-app-dockerman|luci-app-docker|lxc)=(y|m)$' 'docker/lxc'
+        bad '^CONFIG_PACKAGE_(kmod-usb|kmod-mhi|kmod-qrtr|kmod-scsi-core|kmod-fs-f2fs|kmod-fs-ntfs3|f2fs-tools|automount|block-mount)=(y|m)$' 'USB/MHI/存储类'
         if [ $fail -ne 0 ]; then exit 1; fi
-        echo "配置校验通过：redmi_ax6-stock + openclash + zerotier + kmod-tcp-bbr + sqm-nss + pbr + autoreboot + ruby + dnsmasq(nftset)，且无 passwall/mosdns/ddns-go/ttyd/mwan3/docker"
+        echo "配置校验通过：redmi_ax6-stock + openclash + zerotier + kmod-tcp-bbr + sqm-nss + pbr + autoreboot + ruby + dnsmasq(nftset)"
+        echo "且无 passwall/mosdns/ddns-go/ttyd/mwan3/docker/USB存储类"
 
     - name: Download DL Package(下载DL软件包)
       run: |
