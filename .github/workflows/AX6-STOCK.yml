@@ -1,0 +1,222 @@
+# 红米 AX6（stock 布局 + 已合并分区）专用工作流
+# 基于 breeze303/openwrt-ci 的 IPQ807X-WIFI.yml，修正了 4 处会导致失败/误编的问题：
+#   1. REPO_BRANCH: main → 25.12-nss（该仓现在只有 25.12-nss 一个分支）
+#   2. 删除 "Apply patches" 步骤（patches/ 目录在上游已不存在，会直接失败）
+#   3. Organize Files 里的 *.ipk 改为 *.apk（25.12 树已切到 apk，没有 ipk）
+#   4. 新增构建来源标记文件，便于以后追溯是谁/哪个仓库编的
+name: AX6-STOCK
+
+on:
+  workflow_dispatch:
+  # 不要开定时：每天自动编会烧额度，且产物只是滚动覆盖
+  # schedule:
+  #   - cron: 0 19 * * *
+
+env:
+  REPO_URL: https://github.com/LiBwrt/openwrt-6.x.git
+  REPO_BRANCH: 25.12-nss
+  CONFIG_FILE: configs/ax6-stock.config
+  UPLOAD_BIN_DIR: false
+  CACHE_TOOLCHAIN: true
+  FIRMWARE_RELEASE: true
+  FIRMWARE_TAG: AX6-STOCK
+  TZ: Asia/Shanghai
+
+jobs:
+  Build:
+    # 必须留在 22.04：下面用的 depends 列表是 ubuntu 22.04 的
+    runs-on: ubuntu-22.04
+
+    steps:
+    - name: Check Server Performance(检查服务器性能)
+      run: |
+        echo "CPU: $(grep -m1 'model name' /proc/cpuinfo | cut -f2 -d:)"
+        echo "核心: $(nproc)"
+        df -hT
+
+    - name: Initialization Environment(初始化环境)
+      env:
+        DEBIAN_FRONTEND: noninteractive
+      run: |
+        sudo rm -rf /usr/share/dotnet /etc/apt/sources.list.d /usr/local/lib/android $AGENT_TOOLSDIRECTORY
+        sudo -E apt-get -y purge azure-cli ghc* zulu* llvm* firefox google* dotnet* powershell openjdk* mongodb* moby* || true
+        sudo -E apt-get -y update
+        # 注意：这是上游第三方维护的依赖清单（供应链风险点），见 PLAN.md 风险章节
+        sudo -E apt-get -y install $(curl -fsSL is.gd/depends_ubuntu_2204)
+        sudo -E apt-get -y autoremove --purge
+        sudo -E apt-get -y clean
+        sudo timedatectl set-timezone "$TZ"
+
+    - name: Combine Disks(合并磁盘)
+      uses: easimon/maximize-build-space@master
+      with:
+        swap-size-mb: 1024
+        temp-reserve-mb: 100
+        root-reserve-mb: 1024
+
+    - name: Checkout
+      uses: actions/checkout@main
+
+    - name: Clone Source Code(克隆源代码)
+      run: |
+        df -hT $GITHUB_WORKSPACE
+        git clone $REPO_URL -b $REPO_BRANCH openwrt
+        cd openwrt
+        echo "OPENWRT_PATH=$PWD" >> $GITHUB_ENV
+        VERSION_INFO=$(git show -s --date=short --format="作者: %an<br/>时间: %cd<br/>内容: %s<br/>hash: %H")
+        echo "VERSION_INFO=$VERSION_INFO" >> $GITHUB_ENV
+        echo "SOURCE_COMMIT=$(git rev-parse --short HEAD)" >> $GITHUB_ENV
+
+    - name: Generate Variables(生成变量)
+      run: |
+        cp $CONFIG_FILE $OPENWRT_PATH/.config
+        cd $OPENWRT_PATH
+        make defconfig > /dev/null 2>&1
+        SOURCE_REPO="$(echo $REPO_URL | awk -F '/' '{print $(NF)}')"
+        echo "SOURCE_REPO=$SOURCE_REPO" >> $GITHUB_ENV
+        DEVICE_TARGET=$(grep CONFIG_TARGET_BOARD .config | awk -F '"' '{print $2}')
+        echo "DEVICE_TARGET=$DEVICE_TARGET" >> $GITHUB_ENV
+        DEVICE_SUBTARGET=$(grep CONFIG_TARGET_SUBTARGET .config | awk -F '"' '{print $2}')
+        echo "DEVICE_SUBTARGET=$DEVICE_SUBTARGET" >> $GITHUB_ENV
+        # 硬校验：机型必须是 stock 变体，否则立刻停，不浪费两小时
+        if ! grep -q '^CONFIG_TARGET_DEVICE_qualcommax_ipq807x_DEVICE_redmi_ax6-stock=y' .config; then
+          echo "::error::机型不是 redmi_ax6-stock，配置错误，终止"
+          exit 1
+        fi
+
+    - name: Cache Toolchain(缓存工具链)
+      if: env.CACHE_TOOLCHAIN == 'true'
+      uses: HiGarfield/cachewrtbuild@main
+      with:
+        ccache: false
+        mixkey: ${{ env.SOURCE_REPO }}-${{ env.REPO_BRANCH }}-${{ env.DEVICE_TARGET }}-${{ env.DEVICE_SUBTARGET }}
+        prefix: ${{ env.OPENWRT_PATH }}
+
+    - name: Install Feeds(安装feeds)
+      run: |
+        cd $OPENWRT_PATH
+        ./scripts/feeds update -a
+        ./scripts/feeds install -a
+
+    - name: Add OpenClash(引入 OpenClash)
+      run: |
+        cd $OPENWRT_PATH
+        rm -rf package/OpenClash
+        # OpenClash 不在 LibWrt 的 feeds 里（其 feeds 只有 nss_packages/sqm_scripts_nss/
+        # immortalwrt packages+luci/routing/telephony/video），必须单独拉源码
+        git clone --depth 1 https://github.com/vernesong/OpenClash.git package/OpenClash
+        test -f package/OpenClash/luci-app-openclash/Makefile
+        grep -q 'PKG_NAME:=luci-app-openclash' package/OpenClash/luci-app-openclash/Makefile
+        echo "OpenClash 已就位: $(grep -m1 PKG_VERSION package/OpenClash/luci-app-openclash/Makefile)"
+
+    - name: Inject Build Marker(写入构建来源标记)
+      run: |
+        mkdir -p files/etc
+        {
+          echo "repo=${{ github.repository }}"
+          echo "workflow=${{ github.workflow }}"
+          echo "run_id=${{ github.run_id }}"
+          echo "source=$REPO_URL@$REPO_BRANCH"
+          echo "source_commit=$SOURCE_COMMIT"
+          echo "built_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+        } > files/etc/build-origin
+
+    - name: Load Custom Configuration(加载自定义配置)
+      run: |
+        [ -e files ] && cp -a files $OPENWRT_PATH/
+        cp $CONFIG_FILE $OPENWRT_PATH/.config
+
+    - name: Verify Config(校验最终配置)
+      run: |
+        cd $OPENWRT_PATH
+        make defconfig > /dev/null 2>&1
+        fail=0
+        chk() { if ! grep -q "$1" .config; then echo "::error::缺少 $1"; fail=1; fi; }
+        chk '^CONFIG_TARGET_DEVICE_qualcommax_ipq807x_DEVICE_redmi_ax6-stock=y'
+        chk '^CONFIG_PACKAGE_luci-app-openclash=y'
+        chk '^CONFIG_PACKAGE_ruby=y'
+        chk '^CONFIG_PACKAGE_dnsmasq_full_nftset=y'
+        chk '^CONFIG_PACKAGE_luci-app-autoreboot=y'
+        chk '^CONFIG_PACKAGE_sqm-scripts-nss=y'
+        chk '^CONFIG_PACKAGE_pbr=y'
+        chk '^CONFIG_PACKAGE_luci-app-watchcat=y'
+        chk '^CONFIG_PACKAGE_zerotier=y'
+        chk '^CONFIG_PACKAGE_luci-app-zerotier=y'
+        chk '^CONFIG_PACKAGE_kmod-tcp-bbr=y'
+        if grep -q '^CONFIG_PACKAGE_luci-app-passwall' .config; then echo "::error::不应出现 passwall"; fail=1; fi
+        if grep -q '^CONFIG_PACKAGE_mosdns' .config; then echo "::error::不应出现 mosdns"; fail=1; fi
+        if grep -q '^CONFIG_PACKAGE_luci-app-ddns-go' .config; then echo "::error::不应出现 ddns-go"; fail=1; fi
+        if grep -q '^CONFIG_PACKAGE_luci-app-ttyd' .config; then echo "::error::不应出现 ttyd"; fail=1; fi
+        if grep -q '^CONFIG_PACKAGE_luci-app-mwan3' .config; then echo "::error::不应出现 mwan3"; fail=1; fi
+        # AX6 无 USB 接口、无 5G 模块：USB/MHI/存储类包不应出现（上游 mk 也用 -kmod-usb3 排除）
+        if grep -qE '^CONFIG_PACKAGE_(kmod-usb|kmod-mhi|kmod-qrtr|kmod-scsi-core|kmod-fs-f2fs|kmod-fs-ntfs3|f2fs-tools|block-mount)=' .config; then
+          echo "::error::无 USB 机型不应包含 USB/MHI/存储相关包"; fail=1
+          grep -E '^CONFIG_PACKAGE_(kmod-usb|kmod-mhi|kmod-qrtr|kmod-scsi-core|kmod-fs-f2fs|kmod-fs-ntfs3|f2fs-tools|block-mount)=' .config
+        fi
+        # 用户明确要求：不装任何 docker 相关（docker / dockerman / lxc）
+        if grep -qE '^CONFIG_PACKAGE_(docker|dockerman|luci-app-dockerman|luci-app-docker|lxc)=' .config; then echo "::error::不应出现 docker/lxc"; fail=1; fi
+        if [ $fail -ne 0 ]; then exit 1; fi
+        echo "配置校验通过：redmi_ax6-stock + openclash + zerotier + kmod-tcp-bbr + sqm-nss + pbr + autoreboot + ruby + dnsmasq(nftset)，且无 passwall/mosdns/ddns-go/ttyd/mwan3/docker"
+
+    - name: Download DL Package(下载DL软件包)
+      run: |
+        cd $OPENWRT_PATH
+        make defconfig
+        make download -j8
+        find dl -size -1024c -exec ls -l {} \; || true
+        find dl -size -1024c -exec rm -f {} \; || true
+
+    - name: Compile Firmware(开始编译固件)
+      id: compile
+      run: |
+        cd $OPENWRT_PATH
+        echo -e "$(nproc) thread compile"
+        make -j$(nproc) || make -j1 || make -j1 V=s
+        echo "status=success" >> $GITHUB_OUTPUT
+        echo "DATE=$(date +"%Y-%m-%d %H:%M:%S")" >> $GITHUB_ENV
+        echo "FILE_DATE=$(date +"%Y.%m.%d")" >> $GITHUB_ENV
+
+    - name: Check Space Usage(检查空间使用情况)
+      if: (!cancelled())
+      run: df -hT
+
+    - name: Organize Files(整理文件)
+      if: steps.compile.outputs.status == 'success'
+      run: |
+        cd $OPENWRT_PATH/bin/targets/*/*
+        cat sha256sums || true
+        cp $OPENWRT_PATH/.config build.config
+        mkdir -p packages
+        find $OPENWRT_PATH/bin/packages -type f \( -name '*.apk' -o -name '*.ipk' \) -exec cp -f {} packages/ \; || true
+        tar -zcf Packages.tar.gz packages
+        rm -rf packages packages.adb feeds.buildinfo version.buildinfo
+        echo "FIRMWARE_PATH=$PWD" >> $GITHUB_ENV
+
+    - name: Upload Firmware To Artifact(可选：同时上传 Artifact)
+      if: steps.compile.outputs.status == 'success' && env.FIRMWARE_RELEASE != 'true'
+      uses: actions/upload-artifact@main
+      with:
+        name: ${{ env.SOURCE_REPO }}-firmware-ax6-stock-${{ env.FILE_DATE }}
+        path: ${{ env.FIRMWARE_PATH }}
+
+    - name: Upload Firmware To Release(发布固件)
+      if: steps.compile.outputs.status == 'success' && env.FIRMWARE_RELEASE == 'true'
+      uses: ncipollo/release-action@v1
+      with:
+        name: R${{ env.DATE }} for ${{ env.FIRMWARE_TAG }}
+        allowUpdates: true
+        tag: ${{ env.FIRMWARE_TAG }}
+        token: ${{ secrets.GITHUB_TOKEN }}
+        artifacts: ${{ env.FIRMWARE_PATH }}/*
+        body: |
+          **Redmi AX6（stock 原厂分区布局）— 6.12 内核 + NSS**
+
+          - 源码：${{ env.REPO_URL }} @ `${{ env.REPO_BRANCH }}`
+          - 提交：`${{ env.SOURCE_COMMIT }}`
+          - 刷机包：`...redmi_ax6-stock-squashfs-sysupgrade.bin`
+          - 默认地址：10.0.0.1　默认主机名：AX6　WiFi：2077 / 2077_5G
+          - 预装：**OpenClash**、**ZeroTier 异地组网**、**NSS SQM 游戏 QoS**、策略路由 PBR、自动重启、看门狗、UPnP、argon 主题
+          - 不包含：passwall、mosdns、ddns-go、ttyd、mwan3
+          - ⚠️ 本机已合并分区，只能用 `-stock` 变体；不要刷 expand 布局
+          ### 源码更新记录
+          ${{ env.VERSION_INFO }}
