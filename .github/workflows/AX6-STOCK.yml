@@ -151,6 +151,7 @@ jobs:
         chk '^CONFIG_TARGET_DEVICE_qualcommax_ipq807x_DEVICE_redmi_ax6-stock=y'
         chk '^CONFIG_PACKAGE_luci-app-openclash=y'
         chk '^CONFIG_PACKAGE_ruby=y'
+        chk '^# CONFIG_RUBY_ENABLE_YJIT is not set'
         chk '^CONFIG_PACKAGE_dnsmasq_full_nftset=y'
         chk '^CONFIG_PACKAGE_luci-app-autoreboot=y'
         chk '^CONFIG_PACKAGE_sqm-scripts-nss=y'
