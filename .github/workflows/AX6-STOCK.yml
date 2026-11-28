@@ -142,8 +142,8 @@ jobs:
         make defconfig > /dev/null 2>&1
         fail=0
         chk() { if ! grep -q "$1" .config; then echo "::error::缺少 $1"; fail=1; fi; }
-        # 反向校验必须精确到「包名=(y|m)」，否则会误伤子选项（passwall 的 _INCLUDE_* 就是例子：
-        # 它们的 Kconfig 没有 depends on 父包，default y if aarch64 会被直接选中）
+        # 反向校验只认「=y」（=y 才会装进镜像；=m 只是编出包、不安装）
+        # 注意：kmod-qrtr 不能禁 —— ath11k-ahb（qualcommax 默认包）DEPENDS 里有 +kmod-qrtr-smd → +kmod-qrtr
         bad() {
           hits=$(grep -E "$1" .config || true)
           if [ -n "$hits" ]; then echo "::error::不应出现: $2"; echo "$hits"; fail=1; fi
@@ -160,12 +160,12 @@ jobs:
         chk '^CONFIG_PACKAGE_luci-app-zerotier=y'
         chk '^CONFIG_PACKAGE_kmod-tcp-bbr=y'
         bad '^CONFIG_PACKAGE_luci-app-passwall=(y|m)$' 'passwall'
-        bad '^CONFIG_PACKAGE_(mosdns|luci-app-mosdns)=(y|m)$' 'mosdns'
-        bad '^CONFIG_PACKAGE_(ddns-go|luci-app-ddns-go)=(y|m)$' 'ddns-go'
-        bad '^CONFIG_PACKAGE_(ttyd|luci-app-ttyd)=(y|m)$' 'ttyd'
-        bad '^CONFIG_PACKAGE_(mwan3|luci-app-mwan3)=(y|m)$' 'mwan3'
-        bad '^CONFIG_PACKAGE_(docker|dockerman|luci-app-dockerman|luci-app-docker|lxc)=(y|m)$' 'docker/lxc'
-        bad '^CONFIG_PACKAGE_(kmod-usb|kmod-mhi|kmod-qrtr|kmod-scsi-core|kmod-fs-f2fs|kmod-fs-ntfs3|f2fs-tools|automount|block-mount)=(y|m)$' 'USB/MHI/存储类'
+        bad '^CONFIG_PACKAGE_(mosdns|luci-app-mosdns)=y$' 'mosdns'
+        bad '^CONFIG_PACKAGE_(ddns-go|luci-app-ddns-go)=y$' 'ddns-go'
+        bad '^CONFIG_PACKAGE_(ttyd|luci-app-ttyd)=y$' 'ttyd'
+        bad '^CONFIG_PACKAGE_(mwan3|luci-app-mwan3)=y$' 'mwan3'
+        bad '^CONFIG_PACKAGE_(docker|dockerman|luci-app-dockerman|luci-app-docker|lxc)=y$' 'docker/lxc'
+        bad '^CONFIG_PACKAGE_(kmod-usb|kmod-mhi|kmod-scsi-core|kmod-fs-f2fs|kmod-fs-ntfs3|f2fs-tools|automount|block-mount)=y$' 'USB/MHI/存储类'
         if [ $fail -ne 0 ]; then exit 1; fi
         echo "配置校验通过：redmi_ax6-stock + openclash + zerotier + kmod-tcp-bbr + sqm-nss + pbr + autoreboot + ruby + dnsmasq(nftset)"
         echo "且无 passwall/mosdns/ddns-go/ttyd/mwan3/docker/USB存储类"
