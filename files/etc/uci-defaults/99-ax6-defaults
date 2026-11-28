@@ -1,0 +1,36 @@
+#!/bin/sh
+# AX6 首次启动默认值（uci-defaults 只在首次启动执行一次，成功后自删）
+# 与 configs/ax6-stock.config 配合：这里改运行期默认值，config 决定编进哪些包
+
+uci -q batch <<EOF
+set network.lan.ipaddr='10.0.0.1'
+set network.lan.netmask='255.255.255.0'
+set system.@system[0].hostname='AX6'
+set luci.main.mediaurlbase='/luci-static/argon'
+EOF
+
+# WiFi 名称按频段区分；wireless 配置由 10-wifi-detect 生成，99 排序在其之后
+for s in $(uci -q show wireless | sed -n "s/^wireless\.\([A-Za-z0-9_]*\)\.ssid=.*/\1/p"); do
+	dev=$(uci -q get wireless.$s.device)
+	band=$(uci -q get wireless.$dev.band)
+	case "$band" in
+		5g) uci -q set wireless.$s.ssid='2077_5G' ;;
+		6g) uci -q set wireless.$s.ssid='2077_6G' ;;
+		*)  uci -q set wireless.$s.ssid='2077' ;;
+	esac
+done
+
+uci -q commit network
+uci -q commit system
+uci -q commit luci
+uci -q commit wireless
+
+# 启用 BBR 拥塞控制（kmod-tcp-bbr 自带 12-tcp-bbr.conf；此处用 99 覆盖，
+# 目的是把 qdisc 固定为 fq_codel —— 整形交给 SQM(nss-zk.qos)，不让 BBR 抢）
+cat > /etc/sysctl.d/99-bbr.conf <<'EOF'
+net.ipv4.tcp_congestion_control=bbr
+net.core.default_qdisc=fq_codel
+EOF
+sysctl -p /etc/sysctl.d/99-bbr.conf 2>/dev/null || true
+
+exit 0
