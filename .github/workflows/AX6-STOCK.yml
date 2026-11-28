@@ -160,6 +160,9 @@ jobs:
         chk '^CONFIG_PACKAGE_zerotier=y'
         chk '^CONFIG_PACKAGE_luci-app-zerotier=y'
         chk '^CONFIG_PACKAGE_kmod-tcp-bbr=y'
+        chk '^CONFIG_PACKAGE_iptables-nft=y'
+        # iptables 后端互斥：两个同时 =y 会在镜像组装阶段被 apk 判 conflict（sqm-scripts 需要 iptables）
+        bad '^CONFIG_PACKAGE_(iptables-zz-legacy|xtables-legacy)=y$' 'legacy iptables（与 iptables-nft 冲突）'
         bad '^CONFIG_PACKAGE_luci-app-passwall=(y|m)$' 'passwall'
         bad '^CONFIG_PACKAGE_(mosdns|luci-app-mosdns)=y$' 'mosdns'
         bad '^CONFIG_PACKAGE_(ddns-go|luci-app-ddns-go)=y$' 'ddns-go'
